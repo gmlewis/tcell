@@ -874,8 +874,10 @@ func (t *tScreen) enableMouse(f MouseFlags) {
 	// Rather than using terminfo to find mouse escape sequences, we rely on the fact that
 	// pretty much *every* terminal that supports mouse tracking follows the
 	// XTerm standards (the modern ones).
-	if len(t.mouse) != 0 {
-		// start by disabling all tracking.
+	// Always emit the escape sequences (even when terminfo lacks kmous, as
+	// tmux-256color does) — the sequences are hardcoded, not terminfo-driven.
+	if f&MouseButtonEvents != 0 || f&MouseDragEvents != 0 || f&MouseMotionEvents != 0 {
+		// Disable all tracking first to avoid duplicate modes.
 		t.TPuts("\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l")
 		if f&MouseButtonEvents != 0 {
 			t.TPuts("\x1b[?1000h")
