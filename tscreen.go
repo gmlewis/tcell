@@ -693,11 +693,21 @@ func (t *tScreen) showCursor() {
 		return
 	}
 	// Cursor should be visible at (x, y). If it is already visible at
-	// the same position, skip the goto + show escape sequences entirely.
-	// This is the common case during continuous key input (the cursor
-	// stays in the same input field), and skipping the redundant
-	// \x1b[?25h + TGoto on every frame eliminates the rapid flicker.
+	// the same position, we still need to emit TGoto(x, y) because
+	// drawCell may have moved the terminal cursor to the last dirty cell
+	// during this frame's draw() loop. Skipping TGoto here was the root
+	// cause of the "hardware cursor jumps to last-drawn cell after async
+	// redraw" bug: an incremental redraw that dirties a few cells (e.g.
+	// the "Announced: X seconds ago" line updating) moves the terminal
+	// cursor to the last dirty cell, and the cursorUnchanged shortcut
+	// left it there instead of returning it to the focused widget.
+	// We do skip the ShowCursor escape (\x1b[?25h) since the cursor is
+	// already visible — this preserves the flicker-elimination benefit
+	// of the optimization on terminals without mode 2026.
 	if t.lastShowVisible && t.lastShowX == x && t.lastShowY == y {
+		t.TPuts(t.ti.TGoto(x, y))
+		t.cx = x
+		t.cy = y
 		return
 	}
 	t.TPuts(t.ti.TGoto(x, y))
