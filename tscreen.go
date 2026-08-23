@@ -129,6 +129,16 @@ type tScreen struct {
 	keychan        chan []byte
 	cx             int
 	cy             int
+	// lastShowX/lastShowY/lastShowVisible track the cursor state as emitted
+	// by the most recent showCursor() call. draw() clobbers cx/cy to -1 at
+	// its start (so drawCell re-emits TGoto for the first dirty cell), so
+	// cx/cy cannot be used to detect "cursor already here". These fields
+	// let showCursor() skip redundant hide/show escape sequences when the
+	// cursor position and visibility have not changed since the last draw,
+	// eliminating per-frame cursor flicker on terminals without mode 2026.
+	lastShowX       int
+	lastShowY       int
+	lastShowVisible bool
 	mouse          []byte
 	clear          bool
 	cursorx        int
@@ -231,7 +241,7 @@ func (t *tScreen) Init() error {
 
 	t.quit = make(chan struct{})
 	t.eventQ = make(chan Event, 256)
-	t.input = NewInputProcessor(t.eventQ)
+	t.input = NewInputProcessorWithQuit(t.eventQ, t.quit)
 
 	t.Lock()
 	t.cx = -1
@@ -311,10 +321,17 @@ func (t *tScreen) prepareExtendedOSC() {
 		t.setClipboard = "\x1b]52;c;%p1%s\x1b\\"
 	}
 
-	if t.startSyncOut == "" && t.ti.XTermLike {
-		// this is in theory a queryable private mode, but we just assume it will be ok
-		// The terminals we have been able to test it all either just swallow it, or
-		// handle it.
+	if t.startSyncOut == "" {
+		// Always enable DEC mode 2026 (synchronized output) rather than
+		// gating on XTermLike. Terminals that support it (xterm, tmux,
+		// alacritty, gnome, konsole, kitty, ghostty, …) will batch the
+		// entire frame — including the cursor hide/show — into one atomic
+		// update, eliminating visible cursor flicker. Terminals that do
+		// not support it silently ignore the private-mode DCS sequences
+		// (\x1b[?2026h / \x1b[?2026l), so there is no harm in always
+		// emitting them. The previous XTermLike gate left terminals like
+		// GNU screen, Linux console, and Sun console without synchronized
+		// output, causing the cursor to visibly blink on every frame.
 		t.startSyncOut = "\x1b[?2026h"
 		t.endSyncOut = "\x1b[?2026l"
 	}
@@ -663,7 +680,24 @@ func (t *tScreen) showCursor() {
 	x, y := t.cursorx, t.cursory
 	w, h := t.cells.Size()
 	if x < 0 || y < 0 || x >= w || y >= h {
+		// Cursor should be hidden. Skip the hide escape if the cursor is
+		// already hidden — this is the key optimization that prevents
+		// flicker: without it, draw() emits \x1b[?25l on every frame even
+		// when the cursor was already hidden, and on terminals without
+		// mode 2026 the subsequent (show or no-op) creates a visible blink.
+		if !t.lastShowVisible {
+			return
+		}
 		t.hideCursor()
+		t.lastShowVisible = false
+		return
+	}
+	// Cursor should be visible at (x, y). If it is already visible at
+	// the same position, skip the goto + show escape sequences entirely.
+	// This is the common case during continuous key input (the cursor
+	// stays in the same input field), and skipping the redundant
+	// \x1b[?25h + TGoto on every frame eliminates the rapid flicker.
+	if t.lastShowVisible && t.lastShowX == x && t.lastShowY == y {
 		return
 	}
 	t.TPuts(t.ti.TGoto(x, y))
@@ -683,6 +717,9 @@ func (t *tScreen) showCursor() {
 	}
 	t.cx = x
 	t.cy = y
+	t.lastShowX = x
+	t.lastShowY = y
+	t.lastShowVisible = true
 }
 
 // writeString sends a string to the terminal. The string is sent as-is and
@@ -759,8 +796,27 @@ func (t *tScreen) draw() {
 		t.endBuffering()
 	}()
 
-	// hide the cursor while we move stuff around
-	t.hideCursor()
+	// hide the cursor while we move stuff around — but only if it is
+	// currently visible AND the cursor position is changing or the cursor
+	// is being hidden. When the cursor is at the same on-screen position
+	// as the previous frame, both the hide and the subsequent show can be
+	// skipped entirely, eliminating the per-frame cursor toggle that
+	// causes rapid flicker on terminals without synchronized-output
+	// (mode 2026) support. cursorx/cursory already reflect the new
+	// position (set by ShowCursor during root.Draw before Show was
+	// called), and lastShowX/lastShowY reflect the previous showCursor().
+	// The bounds check (cursorx < t.w && cursory < t.h) ensures a resize
+	// that leaves the cursor off-screen forces a hide+show cycle.
+	cursorUnchanged := t.lastShowVisible &&
+		t.cursorx >= 0 && t.cursorx < t.w &&
+		t.cursory >= 0 && t.cursory < t.h &&
+		t.cursorx == t.lastShowX && t.cursory == t.lastShowY
+	if !cursorUnchanged {
+		if t.lastShowVisible {
+			t.hideCursor()
+			t.lastShowVisible = false
+		}
+	}
 
 	if t.clear {
 		t.clearScreen()

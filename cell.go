@@ -19,18 +19,28 @@ import (
 )
 
 type cell struct {
-	currStr   string
-	lastStr   string
-	currStyle Style
-	lastStyle Style
-	width     int
-	lock      bool
+	currStr    string
+	lastStr    string
+	currStyle  Style
+	lastStyle  Style
+	forcedDirty bool
+	width      int
+	lock       bool
 }
 
+// setDirty marks a cell as requiring repaint (dirty=true) or as already
+// repainted (dirty=false). When marking dirty, a forcedDirty flag is set
+// rather than clobbering lastStr — this preserves the previous frame's
+// content baseline so that Dirty() can correctly return false when the
+// final cell content matches the last drawn content, even if intermediate
+// Put calls (e.g. DrawForSubclass clearing to spaces then redrawing
+// content) temporarily changed currStr. When marking clean, forcedDirty
+// is cleared and lastStr/lastStyle are snapshotted from currStr/currStyle.
 func (c *cell) setDirty(dirty bool) {
 	if dirty {
-		c.lastStr = ""
+		c.forcedDirty = true
 	} else {
+		c.forcedDirty = false
 		if c.currStr == "" {
 			c.currStr = " "
 		}
@@ -83,11 +93,20 @@ func (cb *CellBuffer) Put(x int, y int, str string, style Style) (string, int) {
 		// Wide characters: we want to mark the "wide" cells
 		// dirty as well as the base cell, to make sure we consider
 		// both cells as dirty together.  We only need to do this
-		// if we're changing content
+		// if we're changing content.
+		//
+		// The base cell does NOT need setDirty(true) — Dirty() will
+		// naturally return true when currStr != lastStr after Put
+		// updates currStr. Calling setDirty(true) on the base cell
+		// would set forcedDirty=true, which is redundant and would
+		// force a repaint even when the final content matches the
+		// previous frame (the "clear to spaces then redraw content"
+		// pattern used by tview's DrawForSubclass). The adjacent
+		// wide-char cells DO need SetDirty(true) because their
+		// currStr is not updated by Put (they are padding cells that
+		// don't receive their own Put call), so without forcedDirty
+		// they would not be repainted when the base cell changes.
 		if width > 0 && cl != c.currStr {
-			// Prevent unnecessary boundchecks for first cell, since we already
-			// received that one.
-			c.setDirty(true)
 			for i := 1; i < width; i++ {
 				cb.SetDirty(x+i, y, true)
 			}
@@ -156,7 +175,7 @@ func (cb *CellBuffer) Size() (int, int) {
 // Invalidate marks all characters within the buffer as dirty.
 func (cb *CellBuffer) Invalidate() {
 	for i := range cb.cells {
-		cb.cells[i].lastStr = ""
+		cb.cells[i].forcedDirty = true
 	}
 }
 
@@ -168,6 +187,9 @@ func (cb *CellBuffer) Dirty(x, y int) bool {
 		c := &cb.cells[(y*cb.w)+x]
 		if c.lock {
 			return false
+		}
+		if c.forcedDirty {
+			return true
 		}
 		if c.lastStyle != c.currStyle {
 			return true
@@ -234,7 +256,7 @@ func (cb *CellBuffer) Resize(w, h int) {
 			nc.currStr = oc.currStr
 			nc.currStyle = oc.currStyle
 			nc.width = oc.width
-			nc.lastStr = ""
+			nc.forcedDirty = true
 		}
 	}
 	cb.cells = newc

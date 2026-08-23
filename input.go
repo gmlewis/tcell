@@ -62,6 +62,18 @@ type InputProcessor interface {
 func NewInputProcessor(eq chan<- Event) InputProcessor {
 	return &inputProcessor{
 		evch: eq,
+		quit: make(chan struct{}),
+		buf:  make([]rune, 0, 128),
+	}
+}
+
+// NewInputProcessorWithQuit is like NewInputProcessor but also accepts a quit
+// channel so that post can select on it, preventing a permanent deadlock when
+// the event queue is full and the consumer stops draining it.
+func NewInputProcessorWithQuit(eq chan<- Event, quit <-chan struct{}) InputProcessor {
+	return &inputProcessor{
+		evch: eq,
+		quit: quit,
 		buf:  make([]rune, 0, 128),
 	}
 }
@@ -82,6 +94,7 @@ type inputProcessor struct {
 	l         sync.Mutex
 	encBuf    []rune
 	evch      chan<- Event
+	quit      <-chan struct{}
 	rows      int // used for clipping mouse coordinates
 	cols      int // used for clipping mouse coordinates
 	surrogate rune
@@ -116,7 +129,25 @@ func (ip *inputProcessor) post(ev Event) {
 		}
 	}
 
-	ip.evch <- ev
+	// Guard the event-queue send so a full eventQ cannot permanently
+	// deadlock the input pipeline. When the consumer (tview's PollEvent
+	// goroutine) stops draining eventQ — e.g. the app event loop is stuck
+	// in a slow draw or has panicked — an unguarded send parks mainLoop
+	// while it holds ip.l, which cascades: keychan fills, inputLoop blocks,
+	// and SetSize/escTimeout goroutines pile up on ip.l.Lock(). Selecting
+	// on quit (closed by Fini/disengage) lets shutdown proceed; the
+	// default case drops the event when the queue is momentarily full so
+	// a transient stall never freezes the pipeline. Dropping a single
+	// key/mouse/resize event is always preferable to a permanent deadlock.
+	if ip.quit != nil {
+		select {
+		case ip.evch <- ev:
+		case <-ip.quit:
+		default:
+		}
+	} else {
+		ip.evch <- ev
+	}
 }
 
 func (ip *inputProcessor) escTimeout() {
