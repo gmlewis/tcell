@@ -184,6 +184,76 @@ func TestStyleChangeIsDirty(t *testing.T) {
 	}
 }
 
+// TestFillThenReputSameStyleIsDirty verifies the "Box clear then text
+// repaint" scenario that the Put forcedDirty-on-style-change fix addresses.
+// tview's DrawForSubclass Fill resets every cell to the default style, then
+// the subclass's Draw re-Puts the original content+style. When the rune is
+// unchanged (e.g. a space), the final currStyle matches the previous frame's
+// lastStyle, so Dirty()'s lastStyle/currStr comparisons return false. Without
+// the Put fix setting forcedDirty when currStyle changes during Put, the cell
+// would NOT be dirty and Show() would skip the flush — leaving the stale
+// (default) background on screen instead of the restored style's background.
+func TestFillThenReputSameStyleIsDirty(t *testing.T) {
+	var cb CellBuffer
+	cb.Resize(2, 1)
+
+	// A non-default style (e.g. a header background color).
+	headerStyle := StyleDefault.Background(ColorBlue)
+
+	// Frame 1: put a space with the header style, then mark it drawn.
+	cb.Put(0, 0, " ", headerStyle)
+	if !cb.Dirty(0, 0) {
+		t.Fatal("cell should be dirty after first Put")
+	}
+	cb.SetDirty(0, 0, false) // simulate drawCell marking it clean
+	if cb.Dirty(0, 0) {
+		t.Fatal("cell should be clean after SetDirty(false)")
+	}
+
+	// Frame 2: simulate DrawForSubclass clearing the cell to the default
+	// style, then the subclass re-painting the same space with the header
+	// style. Fill sets currStyle=StyleDefault directly (no Put, no
+	// forcedDirty); the subsequent Put restores headerStyle.
+	cb.Fill(' ', StyleDefault)
+	cb.Put(0, 0, " ", headerStyle)
+
+	// The cell MUST be dirty: even though the final currStyle (headerStyle)
+	// equals lastStyle (headerStyle from frame 1) and currStr (" ") equals
+	// lastStr (" "), the Put detected the intermediate style change
+	// (StyleDefault → headerStyle) and set forcedDirty. Without the fix,
+	// Dirty() would return false and the header bg would not reach the screen.
+	if !cb.Dirty(0, 0) {
+		t.Fatal("cell should be dirty after Fill+reput same style (forcedDirty on style change in Put)")
+	}
+}
+
+// TestFillThenReputSameStyleSameContentCleanAfterDraw verifies that after the
+// forced-dirty flush, marking the cell clean and re-putting the same
+// content+style (without an intervening Fill) does NOT re-dirty it — the
+// optimization is preserved for steady-state frames.
+func TestFillThenReputSameStyleSameContentCleanAfterDraw(t *testing.T) {
+	var cb CellBuffer
+	cb.Resize(2, 1)
+
+	headerStyle := StyleDefault.Background(ColorBlue)
+
+	cb.Put(0, 0, " ", headerStyle)
+	cb.SetDirty(0, 0, false)
+
+	cb.Fill(' ', StyleDefault)
+	cb.Put(0, 0, " ", headerStyle)
+	if !cb.Dirty(0, 0) {
+		t.Fatal("should be dirty after Fill+reput")
+	}
+	cb.SetDirty(0, 0, false) // simulate the flush
+
+	// Steady state: re-put same content+style without an intervening Fill.
+	cb.Put(0, 0, " ", headerStyle)
+	if cb.Dirty(0, 0) {
+		t.Fatal("cell should NOT be dirty when re-putting same content+style without intervening Fill")
+	}
+}
+
 // TestResizeForcesDirty verifies that Resize marks copied cells as
 // dirty via forcedDirty.
 func TestResizeForcesDirty(t *testing.T) {
