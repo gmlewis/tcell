@@ -121,17 +121,12 @@ func (cb *CellBuffer) Put(x int, y int, str string, style Style) (string, int) {
 		if style.bg == ColorNone {
 			style.bg = c.currStyle.bg
 		}
-		// Force the cell dirty when the style changes so Show() flushes it
-		// even when the rune is unchanged (e.g. a TextView pads a header
-		// line with spaces carrying a background color: the Box fill first
-		// sets the default bg, then the text render sets the header bg — the
-		// final currStyle matches the previous frame's lastStyle, so without
-		// this the dirty check would skip the flush and the bg would not
-		// reach the screen). This mirrors urwid's AttrMap, which paints
-		// every cell of a row.
-		if c.currStyle != style {
-			c.forcedDirty = true
-		}
+		// Do NOT set forcedDirty on style change. Dirty() already checks
+		// lastStyle != currStyle at Show() time, which catches legitimate
+		// style changes. Setting forcedDirty here would mark the cell dirty
+		// on every intermediate style change (e.g. DrawForSubclass fills
+		// background, then the widget redraws the content), causing a full
+		// screen repaint on every frame even when nothing visually changed.
 		c.currStyle = style
 	}
 	return str, width

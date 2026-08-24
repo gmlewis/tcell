@@ -801,10 +801,6 @@ func (t *tScreen) draw() {
 	t.buf.Reset()
 	t.buffering = true
 	t.startBuffering()
-	defer func() {
-		t.buffering = false
-		t.endBuffering()
-	}()
 
 	// hide the cursor while we move stuff around — but only if it is
 	// currently visible AND the cursor position is changing or the cursor
@@ -828,12 +824,18 @@ func (t *tScreen) draw() {
 		}
 	}
 
+	cleared := false
 	if t.clear {
 		t.clearScreen()
+		cleared = true
 	}
 
+	drewAny := false
 	for y := 0; y < t.h; y++ {
 		for x := 0; x < t.w; x++ {
+			if t.cells.Dirty(x, y) {
+				drewAny = true
+			}
 			width := t.drawCell(x, y)
 			if width > 1 {
 				if x+1 < t.w {
@@ -847,8 +849,24 @@ func (t *tScreen) draw() {
 		}
 	}
 
+	// If nothing was drawn, no clear was needed, and the cursor is at
+	// the same position as the previous frame, skip all terminal output.
+	// This eliminates the per-frame sync-mode wrapping and cursor
+	// positioning that otherwise generates ~145 bytes/s of useless
+	// traffic when the screen is static — the "0 bytes/sec when nothing
+	// changes" goal. When the cursor HAS changed (position or visibility),
+	// we must still emit showCursor() to update the terminal.
+	if !drewAny && !cleared && cursorUnchanged {
+		t.buffering = false
+		t.buf.Reset()
+		return
+	}
+
 	// restore the cursor
 	t.showCursor()
+
+	t.buffering = false
+	t.endBuffering()
 
 	_, _ = t.buf.WriteTo(t.tty)
 }

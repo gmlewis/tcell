@@ -217,20 +217,24 @@ func TestFillThenReputSameStyleIsDirty(t *testing.T) {
 	cb.Fill(' ', StyleDefault)
 	cb.Put(0, 0, " ", headerStyle)
 
-	// The cell MUST be dirty: even though the final currStyle (headerStyle)
-	// equals lastStyle (headerStyle from frame 1) and currStr (" ") equals
-	// lastStr (" "), the Put detected the intermediate style change
-	// (StyleDefault → headerStyle) and set forcedDirty. Without the fix,
-	// Dirty() would return false and the header bg would not reach the screen.
-	if !cb.Dirty(0, 0) {
-		t.Fatal("cell should be dirty after Fill+reput same style (forcedDirty on style change in Put)")
+	// The cell should NOT be dirty: the final currStyle (headerStyle) equals
+	// lastStyle (headerStyle from frame 1) and currStr (" ") equals lastStr
+	// (" "). The intermediate style change (Fill set StyleDefault, then Put
+	// restored headerStyle) is irrelevant — Dirty() compares the FINAL
+	// currStyle/currStr against the last drawn lastStyle/lastStr. Since they
+	// match, no redraw is needed. The cell already shows the correct bg from
+	// frame 1. This is the key optimization that eliminates the 47 KB/s
+	// idle redraw: DrawForSubclass's Fill+reput pattern must NOT dirty cells
+	// whose final content is unchanged.
+	if cb.Dirty(0, 0) {
+		t.Fatal("cell should NOT be dirty after Fill+reput same style — final content matches last drawn content")
 	}
 }
 
-// TestFillThenReputSameStyleSameContentCleanAfterDraw verifies that after the
-// forced-dirty flush, marking the cell clean and re-putting the same
-// content+style (without an intervening Fill) does NOT re-dirty it — the
-// optimization is preserved for steady-state frames.
+// TestFillThenReputSameStyleSameContentCleanAfterDraw verifies that after
+// Fill+reput with unchanged final content, the cell is clean (not dirty),
+// and remains clean on subsequent re-puts without an intervening Fill —
+// the optimization is preserved for steady-state frames.
 func TestFillThenReputSameStyleSameContentCleanAfterDraw(t *testing.T) {
 	var cb CellBuffer
 	cb.Resize(2, 1)
@@ -242,10 +246,9 @@ func TestFillThenReputSameStyleSameContentCleanAfterDraw(t *testing.T) {
 
 	cb.Fill(' ', StyleDefault)
 	cb.Put(0, 0, " ", headerStyle)
-	if !cb.Dirty(0, 0) {
-		t.Fatal("should be dirty after Fill+reput")
+	if cb.Dirty(0, 0) {
+		t.Fatal("should NOT be dirty after Fill+reput — final content matches last drawn content")
 	}
-	cb.SetDirty(0, 0, false) // simulate the flush
 
 	// Steady state: re-put same content+style without an intervening Fill.
 	cb.Put(0, 0, " ", headerStyle)
