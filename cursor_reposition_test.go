@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gdamore/tcell/v2/terminfo"
+	"github.com/gmlewis/tcell/v2/terminfo"
 )
 
 // mockTty captures all writes to an internal buffer for offline testing of

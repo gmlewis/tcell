@@ -15,7 +15,7 @@
 package views
 
 import (
-	"github.com/gdamore/tcell/v2"
+	"github.com/gmlewis/tcell/v2"
 	"github.com/rivo/uniseg"
 )
 

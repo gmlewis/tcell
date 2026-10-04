@@ -21,8 +21,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/gdamore/tcell/v2"
-	"github.com/gdamore/tcell/v2/views"
+	"github.com/gmlewis/tcell/v2"
+	"github.com/gmlewis/tcell/v2/views"
 )
 
 type boxL struct {
