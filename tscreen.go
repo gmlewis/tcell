@@ -894,23 +894,28 @@ func (t *tScreen) enableMouse(f MouseFlags) {
 	// XTerm standards (the modern ones).
 	// Always emit the escape sequences (even when terminfo lacks kmous, as
 	// tmux-256color does) — the sequences are hardcoded, not terminfo-driven.
-	if f&MouseButtonEvents != 0 || f&MouseDragEvents != 0 || f&MouseMotionEvents != 0 {
-		// Disable all tracking first to avoid duplicate modes.
-		t.TPuts("\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l")
-		if f&MouseButtonEvents != 0 {
-			t.TPuts("\x1b[?1000h")
-		}
-		if f&MouseDragEvents != 0 {
-			t.TPuts("\x1b[?1002h")
-		}
-		if f&MouseMotionEvents != 0 {
-			t.TPuts("\x1b[?1003h")
-		}
-		if f&(MouseButtonEvents|MouseDragEvents|MouseMotionEvents) != 0 {
-			t.TPuts("\x1b[?1006h")
-		}
+	//
+	// The disables are emitted unconditionally, and first, both to avoid
+	// duplicate modes when enabling and because a call with no flags is how
+	// tracking is turned OFF (DisableMouse, and the call disengage makes on the
+	// way out). Gating them behind "some flag is set" — which is what made the
+	// sequences independent of terminfo — also made every disable a no-op: the
+	// terminal kept reporting mouse events to the shell after the program
+	// exited, printing escape-sequence garbage into the window on every mouse
+	// movement.
+	t.TPuts("\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l")
+	if f&MouseButtonEvents != 0 {
+		t.TPuts("\x1b[?1000h")
 	}
-
+	if f&MouseDragEvents != 0 {
+		t.TPuts("\x1b[?1002h")
+	}
+	if f&MouseMotionEvents != 0 {
+		t.TPuts("\x1b[?1003h")
+	}
+	if f&(MouseButtonEvents|MouseDragEvents|MouseMotionEvents) != 0 {
+		t.TPuts("\x1b[?1006h")
+	}
 }
 
 func (t *tScreen) DisableMouse() {
